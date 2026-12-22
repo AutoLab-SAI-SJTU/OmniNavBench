@@ -449,18 +449,20 @@ class BenchRunner:
             # Policy-specific post-reset hook (e.g. align multi-camera poses).
             self._run_policy_post_reset_hook(runner, robot_name)
 
-            # For Aliengo on camera-light scenes (e.g. Matterport), enable camera light
-            # before timeline.play() so controlled standing warmup renders lit frames
-            # without needing an unactuated post-warmup camera-light step.
+            # For Aliengo on Matterport3D scenes only, enable camera light before
+            # timeline.play() so controlled standing warmup renders lit frames without
+            # needing an unactuated post-warmup camera-light step. GRScenes, H1, and
+            # Carter keep the upstream path unchanged.
             aliengo_light_early = False
-            try:
-                _t0 = list(runner.current_tasks.values())[0]
-                _r0 = _t0.robots.get(robot_name)
-                if _r0 is not None and self._is_aliengo_robot(scenario, _r0) and use_camera_light:
-                    self._set_camera_light()
-                    aliengo_light_early = True
-            except Exception as exc:
-                print(f"[BenchRunner] Early Aliengo camera light setup failed: {exc}")
+            if is_matterport and use_camera_light:
+                try:
+                    _t0 = list(runner.current_tasks.values())[0]
+                    _r0 = _t0.robots.get(robot_name)
+                    if _r0 is not None and self._is_aliengo_robot(scenario, _r0):
+                        self._set_camera_light()
+                        aliengo_light_early = True
+                except Exception as exc:
+                    print(f"[BenchRunner] Early Aliengo camera light setup failed: {exc}")
 
             # Fix physics for GRScenes
             scene_root = find_scene_root(runner._stage, scenario)
@@ -509,7 +511,7 @@ class BenchRunner:
             except Exception as exc:
                 print(f"[BenchRunner] Resolve target robot failed: {exc}")
 
-            if target_robot is not None and self._is_aliengo_robot(scenario, target_robot):
+            if is_matterport and target_robot is not None and self._is_aliengo_robot(scenario, target_robot):
                 try:
                     self._snap_aliengo_to_initial_pose(scenario, target_robot, runner=runner)
                 except Exception as exc:
@@ -1570,20 +1572,22 @@ class BenchRunner:
         # Policy-specific post-reset hook
         self._run_policy_post_reset_hook(runner, robot_name)
 
-        # For Aliengo on camera-light scenes (e.g. Matterport), enable camera light
-        # before timeline.play() so controlled standing warmup renders lit frames
-        # without needing an unactuated post-warmup camera-light step.
+        # For Aliengo on Matterport3D scenes only, enable camera light before
+        # timeline.play() so controlled standing warmup renders lit frames without
+        # needing an unactuated post-warmup camera-light step. GRScenes, H1, and
+        # Carter keep the upstream path unchanged.
         from OmniNavExt.envset.core.scene_manager import should_use_camera_light
         use_camera_light = should_use_camera_light(scene_cfg)
         aliengo_light_early = False
-        try:
-            _t0 = list(runner.current_tasks.values())[0]
-            _r0 = _t0.robots.get(robot_name)
-            if _r0 is not None and self._is_aliengo_robot(scenario, _r0) and use_camera_light:
-                self._set_camera_light()
-                aliengo_light_early = True
-        except Exception as exc:
-            self._log(f"[BenchRunner][{scenario_id}] Early Aliengo camera light setup failed: {exc}")
+        if is_matterport and use_camera_light:
+            try:
+                _t0 = list(runner.current_tasks.values())[0]
+                _r0 = _t0.robots.get(robot_name)
+                if _r0 is not None and self._is_aliengo_robot(scenario, _r0):
+                    self._set_camera_light()
+                    aliengo_light_early = True
+            except Exception as exc:
+                self._log(f"[BenchRunner][{scenario_id}] Early Aliengo camera light setup failed: {exc}")
 
         # 4. First scenario: NavMesh setup
         if is_first_scenario:
@@ -1622,7 +1626,7 @@ class BenchRunner:
         except Exception as exc:
             self._log(f"[BenchRunner][{scenario_id}] Resolve target robot failed: {exc}")
 
-        if target_robot is not None and self._is_aliengo_robot(scenario, target_robot):
+        if is_matterport and target_robot is not None and self._is_aliengo_robot(scenario, target_robot):
             try:
                 self._snap_aliengo_to_initial_pose(scenario, target_robot, runner=runner)
             except Exception as exc:
