@@ -449,6 +449,21 @@ class BenchRunner:
             # Policy-specific post-reset hook (e.g. align multi-camera poses).
             self._run_policy_post_reset_hook(runner, robot_name)
 
+            # For Aliengo on Matterport3D scenes only, enable camera light before
+            # timeline.play() so controlled standing warmup renders lit frames without
+            # needing an unactuated post-warmup camera-light step. GRScenes, H1, and
+            # Carter keep the upstream path unchanged.
+            aliengo_light_early = False
+            if is_matterport and use_camera_light:
+                try:
+                    _t0 = list(runner.current_tasks.values())[0]
+                    _r0 = _t0.robots.get(robot_name)
+                    if _r0 is not None and self._is_aliengo_robot(scenario, _r0):
+                        self._set_camera_light()
+                        aliengo_light_early = True
+                except Exception as exc:
+                    print(f"[BenchRunner] Early Aliengo camera light setup failed: {exc}")
+
             # Fix physics for GRScenes
             scene_root = find_scene_root(runner._stage, scenario)
             PhysicsManager.fix_grscenes_physics(scene_cfg, scene_root)
@@ -488,25 +503,45 @@ class BenchRunner:
             # Wait for initialization
             PhysicsManager.wait_for_articulations(runner, max_frames=50)
 
-            # Reset robot pose using the same method as runReplay for consistency.
+            # Reset robot pose and stabilize before navigation.
+            target_robot = None
             try:
                 task = list(runner.current_tasks.values())[0]
                 target_robot = task.robots.get(robot_name)
-                if target_robot is not None:
-                    self._snap_robot_to_initial_pose(scenario, target_robot)
             except Exception as exc:
-                print(f"[BenchRunner] Set initial pose failed: {exc}")
+                print(f"[BenchRunner] Resolve target robot failed: {exc}")
 
-            # Robot needs a few physics steps after timeline start to settle into the initial pose.
-            print(f"[BenchRunner] Stabilizing robot pose with physics warmup")
-            runner.warm_up(steps=20, render=True, physics=True)
+            if is_matterport and target_robot is not None and self._is_aliengo_robot(scenario, target_robot):
+                try:
+                    self._snap_aliengo_to_initial_pose(scenario, target_robot, runner=runner)
+                except Exception as exc:
+                    print(f"[BenchRunner] Aliengo initial pose snap failed: {exc}")
+                warm_steps = self._WARMUP_STEPS + (self._CAMERA_LIGHT_WARMUP_STEPS if aliengo_light_early else 0)
+                print(f"[BenchRunner] Stabilizing Aliengo with {warm_steps}-step zero-speed standing warmup")
+                self._warm_up_aliengo_standing(runner, target_robot, steps=warm_steps, render=True)
+                if use_camera_light and not aliengo_light_early:
+                    self._set_camera_light()
+                    if self._CAMERA_LIGHT_WARMUP_STEPS > 0:
+                        self._warm_up_aliengo_standing(
+                            runner, target_robot, steps=self._CAMERA_LIGHT_WARMUP_STEPS, render=True
+                        )
+            else:
+                try:
+                    if target_robot is not None:
+                        self._snap_robot_to_initial_pose(scenario, target_robot)
+                except Exception as exc:
+                    print(f"[BenchRunner] Set initial pose failed: {exc}")
 
-            # For Matterport scenes, switch viewport lighting to camera light so that
-            # the main camera drives the lighting (better for navigation tasks).
-            if use_camera_light:
-                self._set_camera_light()
-                if self._CAMERA_LIGHT_WARMUP_STEPS > 0:
-                    runner.warm_up(steps=self._CAMERA_LIGHT_WARMUP_STEPS, render=True, physics=True)
+                # Robot needs a few physics steps after timeline start to settle into the initial pose.
+                print(f"[BenchRunner] Stabilizing robot pose with physics warmup")
+                runner.warm_up(steps=20, render=True, physics=True)
+
+                # For Matterport scenes, switch viewport lighting to camera light so that
+                # the main camera drives the lighting (better for navigation tasks).
+                if use_camera_light:
+                    self._set_camera_light()
+                    if self._CAMERA_LIGHT_WARMUP_STEPS > 0:
+                        runner.warm_up(steps=self._CAMERA_LIGHT_WARMUP_STEPS, render=True, physics=True)
 
             # Create episode runner and execute
             print(f"[BenchRunner] Starting EpisodeRunner for {scenario_id}")
@@ -1006,6 +1041,152 @@ class BenchRunner:
         except Exception as e:
             print(f"[BenchRunner] Warning: failed to reset velocities: {e}")
 
+    # Aliengo standing initialization reference (matches AliengoMoveBySpeedController default_dof_pos)
+    _ALIENGO_STAND_CLEARANCE_M: float = 0.40
+    _ALIENGO_DEFAULT_STANCE: Dict[str, float] = {
+        f"{leg}_{joint}_joint": angle
+        for leg in ("FL", "FR", "RL", "RR")
+        for joint, angle in (("hip", 0.0), ("thigh", 0.8), ("calf", -1.5))
+    }
+
+    @staticmethod
+    def _is_aliengo_robot(scenario: Dict[str, Any], robot) -> bool:
+        """Return True only for Aliengo quadruped robots (leaves H1 and Carter untouched)."""
+        entries = (scenario or {}).get("robots", {}).get("entries", [])
+        entry_type = str(entries[0].get("type", "")).lower() if entries else ""
+        return entry_type == "aliengo" or type(robot).__name__ == "AliengoRobot"
+
+    @staticmethod
+    def _raycast_aliengo_floor_z(
+        x: float,
+        y: float,
+        z: float,
+        scene_cfg: Dict[str, Any],
+        robot,
+    ) -> Optional[float]:
+        """Find the highest upward-facing support surface below (x, y, z + 0.15)."""
+        try:
+            import omni.physx  # type: ignore
+        except Exception:
+            return None
+
+        is_matterport = bool((scene_cfg or {}).get("use_matterport"))
+        robot_prim = str(getattr(getattr(robot, "config", None), "prim_path", "") or "")
+        heights: List[float] = []
+
+        def _collect(hit) -> bool:
+            if hit.normal[2] <= 0.5:
+                return True
+            rb = str(hit.rigid_body)
+            if is_matterport:
+                if rb.startswith("/World/terrain/"):
+                    heights.append(float(hit.position[2]))
+            else:
+                if robot_prim and rb.startswith(robot_prim):
+                    return True
+                if any(tok in rb for tok in ("/Characters", "/virtual_humans", "/People", "Biped")):
+                    return True
+                heights.append(float(hit.position[2]))
+            return True
+
+        query = omni.physx.get_physx_scene_query_interface()
+        query.raycast_all((float(x), float(y), float(z) + 0.15), (0.0, 0.0, -1.0), 2.5, _collect)
+        return max(heights, default=None)
+
+    @staticmethod
+    def _reset_aliengo_controllers(robot) -> None:
+        """Clear cached policy observation/action history across all Aliengo speed controllers."""
+        seen = set()
+
+        def _visit(ctrl) -> None:
+            if ctrl is None or id(ctrl) in seen:
+                return
+            seen.add(id(ctrl))
+            if hasattr(ctrl, "_old_policy_obs"):
+                ctrl._old_policy_obs = np.zeros_like(ctrl._old_policy_obs)
+            if hasattr(ctrl, "_old_joint_positions"):
+                ctrl._old_joint_positions = np.zeros_like(ctrl._old_joint_positions)
+            if hasattr(ctrl, "_apply_times_left"):
+                ctrl._apply_times_left = 0
+            for sub in getattr(ctrl, "sub_controllers", None) or []:
+                _visit(sub)
+
+        for ctrl in (getattr(robot, "controllers", None) or {}).values():
+            _visit(ctrl)
+
+    def _snap_aliengo_to_initial_pose(
+        self,
+        scenario: Dict[str, Any],
+        robot,
+        runner=None,
+    ) -> None:
+        """Full state reset for Aliengo before closed-loop standing warmup.
+
+        1. Flushes pending USD/Stage notifications (e.g. from reconcile_virtual_humans)
+           with 1 physics step so PhysX does not overwrite the root pose on warmup step 1.
+        2. Places base at floor_z + 0.40 m with level yaw (roll=0, pitch=0).
+        3. Resets all 12 joints to default standing angles, zeroes root & joint velocities
+           through the native SingleArticulation handle, flushes PD targets, and clears
+           cached controller history buffers.
+        """
+        entries = scenario.get("robots", {}).get("entries", [])
+        if not entries:
+            return
+        initial_pose = entries[0].get("initial_pose", {})
+        pos = initial_pose.get("position") or initial_pose.get("xyz")
+        yaw_deg = initial_pose.get("orientation_deg")
+        if pos is None or yaw_deg is None:
+            return
+
+        scene_cfg = scenario.get("scene", {}) if isinstance(scenario.get("scene"), dict) else {}
+        try:
+            env_unit_scale = float(scene_cfg.get("units_in_meters")) if scene_cfg.get("units_in_meters") is not None else 1.0
+        except (TypeError, ValueError):
+            env_unit_scale = 1.0
+
+        x0 = float(pos[0]) * env_unit_scale
+        y0 = float(pos[1]) * env_unit_scale
+        z0 = float(pos[2]) * env_unit_scale if len(pos) >= 3 else 0.0
+        yaw_rad = math.radians(float(yaw_deg))
+
+        articulation = getattr(robot, "articulation", None)
+        if articulation is None:
+            return
+
+        # Flush pending USD/Stage edits (e.g. virtual human spawn) before writing PhysX root pose.
+        if runner is not None:
+            runner.warm_up(steps=1, render=False, physics=True)
+
+        floor_z = self._raycast_aliengo_floor_z(x0, y0, z0, scene_cfg, robot)
+        z_target = (floor_z + self._ALIENGO_STAND_CLEARANCE_M) if floor_z is not None else z0
+        quat0 = np.array([math.cos(yaw_rad / 2.0), 0.0, 0.0, math.sin(yaw_rad / 2.0)], dtype=np.float32)
+
+        art = articulation.unwrap() if hasattr(articulation, "unwrap") else articulation
+        dof_names = list(getattr(art, "dof_names", []) or [])
+        if dof_names and all(name in self._ALIENGO_DEFAULT_STANCE for name in dof_names):
+            angles = np.array([self._ALIENGO_DEFAULT_STANCE[name] for name in dof_names], dtype=np.float32)
+        else:
+            angles = None
+
+        art.set_world_pose(np.array([x0, y0, z_target], dtype=np.float32), quat0)
+        if angles is not None:
+            art.set_joint_positions(angles)
+        art.set_linear_velocity(np.zeros(3, dtype=np.float32))
+        art.set_angular_velocity(np.zeros(3, dtype=np.float32))
+        art.set_joint_velocities(np.zeros(art.num_dof, dtype=np.float32))
+        if angles is not None:
+            from isaacsim.core.utils.types import ArticulationAction  # type: ignore
+
+            art.apply_action(ArticulationAction(joint_positions=angles))
+        self._reset_aliengo_controllers(robot)
+
+    @staticmethod
+    def _warm_up_aliengo_standing(runner, robot, steps: int = 25, render: bool = True) -> None:
+        """Run closed-loop zero-velocity standing warmup using Aliengo's locomotion policy."""
+        for _ in range(max(1, int(steps))):
+            robot.apply_action({"move_by_speed": [0.0, 0.0, 0.0]})
+            runner.warm_up(steps=1, render=render, physics=True)
+
     # =========================================================================
     # Scenario Grouping Methods (for scene reuse)
     # =========================================================================
@@ -1391,6 +1572,23 @@ class BenchRunner:
         # Policy-specific post-reset hook
         self._run_policy_post_reset_hook(runner, robot_name)
 
+        # For Aliengo on Matterport3D scenes only, enable camera light before
+        # timeline.play() so controlled standing warmup renders lit frames without
+        # needing an unactuated post-warmup camera-light step. GRScenes, H1, and
+        # Carter keep the upstream path unchanged.
+        from OmniNavExt.envset.core.scene_manager import should_use_camera_light
+        use_camera_light = should_use_camera_light(scene_cfg)
+        aliengo_light_early = False
+        if is_matterport and use_camera_light:
+            try:
+                _t0 = list(runner.current_tasks.values())[0]
+                _r0 = _t0.robots.get(robot_name)
+                if _r0 is not None and self._is_aliengo_robot(scenario, _r0):
+                    self._set_camera_light()
+                    aliengo_light_early = True
+            except Exception as exc:
+                self._log(f"[BenchRunner][{scenario_id}] Early Aliengo camera light setup failed: {exc}")
+
         # 4. First scenario: NavMesh setup
         if is_first_scenario:
             self._setup_first_scenario_navmesh(
@@ -1420,29 +1618,56 @@ class BenchRunner:
         )
         self._log(f"[BenchRunner][{scenario_id}] articulations_ready={articulations_ready}")
 
-        # Reset robot pose using the same method as runReplay for consistency.
+        # Reset robot pose and stabilize before navigation.
+        target_robot = None
         try:
             task = list(runner.current_tasks.values())[0]
             target_robot = task.robots.get(robot_name)
-            if target_robot is not None:
-                self._snap_robot_to_initial_pose(scenario, target_robot)
         except Exception as exc:
-            self._log(f"[BenchRunner][{scenario_id}] Set initial pose failed: {exc}")
+            self._log(f"[BenchRunner][{scenario_id}] Resolve target robot failed: {exc}")
 
-        # 9. Warmup
-        self._log(f"[BenchRunner][{scenario_id}] Step: warmup ({self._WARMUP_STEPS} steps)")
-        runner.warm_up(steps=self._WARMUP_STEPS, render=True, physics=True)
+        if is_matterport and target_robot is not None and self._is_aliengo_robot(scenario, target_robot):
+            try:
+                self._snap_aliengo_to_initial_pose(scenario, target_robot, runner=runner)
+            except Exception as exc:
+                self._log(f"[BenchRunner][{scenario_id}] Aliengo initial pose snap failed: {exc}")
 
-        # 10. Inject virtual human routes after warmup only when deferred
-        if defer_vh_routes:
-            EnvsetTaskRuntime._setup_virtual_routes(scenario)
+            # 9. Controlled zero-speed standing warmup (same total step budget)
+            warm_steps = self._WARMUP_STEPS + (self._CAMERA_LIGHT_WARMUP_STEPS if aliengo_light_early else 0)
+            self._log(f"[BenchRunner][{scenario_id}] Step: Aliengo standing warmup ({warm_steps} steps)")
+            self._warm_up_aliengo_standing(runner, target_robot, steps=warm_steps, render=True)
 
-        # 11. Set camera light when scene requests viewport camera lighting
-        from OmniNavExt.envset.core.scene_manager import should_use_camera_light
-        if should_use_camera_light(scene_cfg):
-            self._set_camera_light()
-            if self._CAMERA_LIGHT_WARMUP_STEPS > 0:
-                runner.warm_up(steps=self._CAMERA_LIGHT_WARMUP_STEPS, render=True, physics=True)
+            # 10. Inject virtual human routes after warmup only when deferred
+            if defer_vh_routes:
+                EnvsetTaskRuntime._setup_virtual_routes(scenario)
+
+            # 11. Fallback camera light if early setup did not run
+            if use_camera_light and not aliengo_light_early:
+                self._set_camera_light()
+                if self._CAMERA_LIGHT_WARMUP_STEPS > 0:
+                    self._warm_up_aliengo_standing(
+                        runner, target_robot, steps=self._CAMERA_LIGHT_WARMUP_STEPS, render=True
+                    )
+        else:
+            try:
+                if target_robot is not None:
+                    self._snap_robot_to_initial_pose(scenario, target_robot)
+            except Exception as exc:
+                self._log(f"[BenchRunner][{scenario_id}] Set initial pose failed: {exc}")
+
+            # 9. Warmup
+            self._log(f"[BenchRunner][{scenario_id}] Step: warmup ({self._WARMUP_STEPS} steps)")
+            runner.warm_up(steps=self._WARMUP_STEPS, render=True, physics=True)
+
+            # 10. Inject virtual human routes after warmup only when deferred
+            if defer_vh_routes:
+                EnvsetTaskRuntime._setup_virtual_routes(scenario)
+
+            # 11. Set camera light when scene requests viewport camera lighting
+            if use_camera_light:
+                self._set_camera_light()
+                if self._CAMERA_LIGHT_WARMUP_STEPS > 0:
+                    runner.warm_up(steps=self._CAMERA_LIGHT_WARMUP_STEPS, render=True, physics=True)
 
         # Build episode config
         episode_config = self._build_episode_config(scenario, source_envset_path=ref.source_envset_path)
