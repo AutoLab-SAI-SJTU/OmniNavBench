@@ -1,4 +1,5 @@
 from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
@@ -9,6 +10,17 @@ from OmniNav.core.robot.articulation import IArticulation
 from OmniNav.core.robot.rigid_body import IRigidBody
 from OmniNav.core.scene.scene import IScene
 from OmniNav.core.util import log, remove_suffix
+
+
+@dataclass(frozen=True)
+class StartupProfile:
+    """Opt-in requirements for a robot's benchmark reset."""
+
+    scenes: tuple[str, ...]
+    sync_before_reset: bool = False
+    needs_floor: bool = False
+    controlled_warmup: bool = False
+    warmup_seconds: float | None = None
 
 
 class BaseRobot:
@@ -104,6 +116,54 @@ class BaseRobot:
         """Set up things after the env resets."""
         for sensor in self.sensors.values():
             sensor.post_reset()
+
+    @staticmethod
+    def get_startup_profile() -> StartupProfile | None:
+        """Return None to keep the existing passive startup."""
+        return None
+
+    def reset_for_episode(self, position, orientation, *, floor_z: float | None) -> None:
+        """Apply a robot-specific reset after the simulation is ready."""
+        raise NotImplementedError("A startup profile requires an episode reset")
+
+    def apply_warmup_action(self) -> None:
+        """Send one control command without advancing simulation time."""
+        raise NotImplementedError("Controlled warmup requires a robot action")
+
+    def _reset_base_motion(self, position, orientation, joint_positions=None) -> None:
+        """Place the robot and clear residual motion on the native Isaac articulation."""
+        art = self.articulation.unwrap()
+        art.set_world_pose(
+            None if position is None else np.asarray(position, dtype=np.float32),
+            None if orientation is None else np.asarray(orientation, dtype=np.float32),
+        )
+        if joint_positions is not None:
+            art.set_joint_positions(joint_positions)
+        art.set_linear_velocity(np.zeros(3, dtype=np.float32))
+        art.set_angular_velocity(np.zeros(3, dtype=np.float32))
+        art.set_joint_velocities(np.zeros(art.num_dof, dtype=np.float32))
+        if joint_positions is not None:
+            from isaacsim.core.utils.types import ArticulationAction
+
+            art.apply_action(ArticulationAction(joint_positions=joint_positions))
+        self.reset_controllers()
+
+    def reset_controllers(self) -> None:
+        """Reset each controller once, including nested locomotion controllers."""
+        seen = set()
+
+        def visit(controller):
+            if controller is None or id(controller) in seen:
+                return
+            seen.add(id(controller))
+            reset = getattr(controller, "reset", None)
+            if callable(reset):
+                reset()
+            for child in getattr(controller, "sub_controllers", None) or ():
+                visit(child)
+
+        for controller in self.controllers.values():
+            visit(controller)
 
     def cleanup(self):
         """

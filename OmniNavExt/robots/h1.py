@@ -5,10 +5,10 @@ import numpy as np
 from OmniNav.core.robot.articulation import IArticulation
 from OmniNav.core.robot.articulation_subset import ArticulationSubset
 from OmniNav.core.robot.rigid_body import IRigidBody
-from OmniNav.core.robot.robot import BaseRobot
+from OmniNav.core.robot.robot import BaseRobot, StartupProfile
 from OmniNav.core.scene.scene import IScene
 from OmniNav.core.util import log
-from OmniNavExt.configs.robots.h1 import H1RobotCfg
+from OmniNavExt.configs.robots.h1 import PELVIS_SPAWN_HEIGHT, STANDING_ANGLES, H1RobotCfg
 from bench.configs.execution import RobotExecutionProfile
 
 
@@ -74,6 +74,27 @@ class H1Robot(BaseRobot):
         self._robot_left_ankle = self._rigid_body_map[self.config.prim_path + '/left_ankle_link']
         self.set_gains()
 
+    @staticmethod
+    def get_startup_profile() -> StartupProfile:
+        return StartupProfile(
+            scenes=("mp3d", "grscenes"), sync_before_reset=True, needs_floor=True,
+            controlled_warmup=True, warmup_seconds=0.2,
+        )
+
+    def reset_for_episode(self, position, orientation, *, floor_z: float | None) -> None:
+        """Start in the locomotion policy's neutral, bent-knee stance."""
+        names = list(self.articulation.unwrap().dof_names)
+        if len(names) != len(STANDING_ANGLES) or set(names) != STANDING_ANGLES.keys():
+            raise ValueError(f"Unexpected H1 joints: {names}")
+        angles = np.array([STANDING_ANGLES[name] for name in names], dtype=np.float32)
+        x, y, z = position
+        if floor_z is not None:
+            z = floor_z + PELVIS_SPAWN_HEIGHT * self.get_robot_scale()[2]
+        self._reset_base_motion((x, y, z), orientation, angles)
+
+    def apply_warmup_action(self) -> None:
+        self.apply_action({"move_by_speed": [0.0, 0.0, 0.0]})
+
     def get_ankle_height(self):
         return np.min([self._robot_right_ankle.get_pose()[0][2], self._robot_left_ankle.get_pose()[0][2]])
 
@@ -113,29 +134,7 @@ class H1Robot(BaseRobot):
         """
         Set default stiffness (kps) and damping (kds) for joints.
         """
-        joint_names = np.array(
-            [
-                'left_hip_yaw_joint',
-                'right_hip_yaw_joint',
-                'torso_joint',
-                'left_hip_roll_joint',
-                'right_hip_roll_joint',
-                'left_shoulder_pitch_joint',
-                'right_shoulder_pitch_joint',
-                'left_hip_pitch_joint',
-                'right_hip_pitch_joint',
-                'left_shoulder_roll_joint',
-                'right_shoulder_roll_joint',
-                'left_knee_joint',
-                'right_knee_joint',
-                'left_shoulder_yaw_joint',
-                'right_shoulder_yaw_joint',
-                'left_ankle_joint',
-                'right_ankle_joint',
-                'left_elbow_joint',
-                'right_elbow_joint',
-            ]
-        )
+        joint_names = np.array(list(STANDING_ANGLES))
 
         joint_subset = ArticulationSubset(self.articulation, joint_names)
 

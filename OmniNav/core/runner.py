@@ -10,7 +10,7 @@ from OmniNav.local_paths import apply_local_path_env, resolve_runtime_kit_path
 from OmniNav.core.scene.scene import IScene
 from OmniNav.core.task.task import BaseTask, create_task
 from OmniNav.core.task_config_manager.base import BaseTaskConfigManager
-from OmniNav.core.util import extensions_utils, log
+from OmniNav.core.util import extensions_utils, log, remove_suffix
 from OmniNav.core.util.clear_task import clear_stage_by_prim_path
 
 
@@ -166,8 +166,9 @@ class SimulatorRunner:
                         raise
 
         self.render_trigger += 1
-        self._render = render and self.render_trigger > self.render_interval
-        if self.render_trigger > self.render_interval:
+        due = self.render_trigger >= self.render_interval
+        self._render = render and due
+        if due:
             self.render_trigger = 0
 
         # Step
@@ -407,6 +408,16 @@ class SimulatorRunner:
             log.info(f'Clear stage: {env_path}')
             clear_stage_by_prim_path(env_path)
 
+    @staticmethod
+    def _reset_reused_robots(robots, configs):
+        # Match the keys used by create_robots, never a string prefix.
+        by_name = {remove_suffix(cfg.name): cfg for cfg in configs}
+        if len(by_name) != len(configs) or by_name.keys() != robots.keys():
+            raise ValueError(f"Cannot reuse robots: {list(robots)} vs {[c.name for c in configs]}")
+        for name, robot in robots.items():
+            cfg = by_name[name]
+            robot._reset_base_motion(cfg.position, cfg.orientation)
+
     def _next_episodes(self, reset_tasks: List[str] = None) -> List[TaskCfg]:
         """
         Switch tasks that need to be reset to the next episode.
@@ -468,8 +479,6 @@ class SimulatorRunner:
 
             if reuse_tasks:
                 log.info(f'[SoftReset] Reusing tasks: {reuse_tasks}')
-                import numpy as np
-
                 for task_name in reuse_tasks:
                     task = self.current_tasks[task_name]
                     if not isinstance(self.config, DistributedConfig):
@@ -497,20 +506,7 @@ class SimulatorRunner:
                             del self.task_name_to_env_id_map[task_name]
                         self.task_name_to_env_id_map[new_task_name] = new_env_id
                         self.env_id_to_task_name_map[new_env_id] = new_task_name
-                        # Update robot positions from new config
-                        for robot_name, robot in task.robots.items():
-                            for new_robot_cfg in new_cfg.robots:
-                                if new_robot_cfg.name == robot_name or robot_name.startswith(new_robot_cfg.name):
-                                    robot.articulation.set_world_pose(
-                                        position=new_robot_cfg.position,
-                                        orientation=new_robot_cfg.orientation
-                                    )
-                                    robot.articulation.set_linear_velocity(np.zeros(3))
-                                    robot.articulation.set_angular_velocity(np.zeros(3))
-                                    robot.articulation.set_joint_velocities(
-                                        np.zeros(robot.articulation.num_dof)
-                                    )
-                                    break
+                        self._reset_reused_robots(task.robots, new_cfg.robots)
                         task.post_reset()
 
             for task_name in delete_tasks:

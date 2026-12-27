@@ -142,9 +142,18 @@ class EnvsetConfigLoader:
         if isinstance(entries, list):
             for idx, entry in enumerate(entries):
                 if isinstance(entry, dict):
-                    entry["usd_path"] = join_and_check(
-                        entry.get("usd_path"), f"robots.entries[{idx}].usd_path", required_file=True
-                    )
+                    path = entry.get("usd_path")
+                    # Early MP3D H1 annotations included the collector's checkout prefix.
+                    if (
+                        path == "GitCaches/UniNavBench/UniNav/assets/robots/h1/h1.usd"
+                        and entry.get("type") == "h1"
+                        and not (base / path).exists()
+                    ):
+                        from .core.scene_manager import is_matterport_scenario
+
+                        if is_matterport_scenario(scene_cfg or {}):
+                            path = "robots/h1/h1.usd"
+                    entry["usd_path"] = join_and_check(path, f"robots.entries[{idx}].usd_path", required_file=True)
 
         if count <= 0:
             return
@@ -159,6 +168,20 @@ class EnvsetConfigLoader:
             raise ValueError("[Envset] virtual_humans.asset_root.path or fallback is required")
 
         assets = vh_cfg.get("assets") or {}
+        # Some Carter exports omit the directory prefix used in the People package.
+        medical = "male_adult_medical_01/male_adult_medical_01.usd"
+        if (
+            root and medical in assets.values()
+            and any(isinstance(e, dict) and e.get("type") == "carter_v1" for e in entries)
+            and not (Path(root) / medical).exists()
+            and (Path(root) / ("original_" + medical)).is_file()
+        ):
+            from .core.scene_manager import is_matterport_scenario
+
+            if is_matterport_scenario(scene_cfg or {}):
+                for name, path in assets.items():
+                    if path == medical:
+                        assets[name] = "original_" + medical
         fallback_asset = next(iter(assets.values()), None)
         name_sequence = vh_cfg.get("name_sequence") or []
         for idx in range(count):

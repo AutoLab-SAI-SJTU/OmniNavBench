@@ -5,10 +5,10 @@ import numpy as np
 from OmniNav.core.robot.articulation import IArticulation
 from OmniNav.core.robot.articulation_subset import ArticulationSubset
 from OmniNav.core.robot.rigid_body import IRigidBody
-from OmniNav.core.robot.robot import BaseRobot
+from OmniNav.core.robot.robot import BaseRobot, StartupProfile
 from OmniNav.core.scene.scene import IScene
 from OmniNav.core.util import log
-from OmniNavExt.configs.robots.aliengo import AliengoRobotCfg
+from OmniNavExt.configs.robots.aliengo import STANDING_ANGLES, AliengoRobotCfg
 from bench.configs.execution import RobotExecutionProfile
 
 
@@ -87,6 +87,27 @@ class AliengoRobot(BaseRobot):
         super().post_reset()
         self._robot_base = self._rigid_body_map[self.config.prim_path + '/base']
         self.set_gains()
+
+    @staticmethod
+    def get_startup_profile() -> StartupProfile:
+        return StartupProfile(
+            scenes=("mp3d", "grscenes"), sync_before_reset=True, needs_floor=True,
+            controlled_warmup=True, warmup_seconds=0.2,
+        )
+
+    def reset_for_episode(self, position, orientation, *, floor_z: float | None) -> None:
+        """Set the base, measured joints and PD targets before enabling locomotion."""
+        x, y, z = position
+        if floor_z is not None:
+            z = floor_z + 0.40 * self.get_robot_scale()[2]
+        names = list(self.articulation.unwrap().dof_names)
+        if len(names) != len(STANDING_ANGLES) or set(names) != STANDING_ANGLES.keys():
+            raise ValueError(f"Unexpected Aliengo joints: {names}")
+        angles = np.array([STANDING_ANGLES[name] for name in names], dtype=np.float32)
+        self._reset_base_motion((x, y, z), orientation, angles)
+
+    def apply_warmup_action(self) -> None:
+        self.apply_action({"move_by_speed": [0.0, 0.0, 0.0]})
 
     def get_robot_scale(self):
         return self._robot_scale

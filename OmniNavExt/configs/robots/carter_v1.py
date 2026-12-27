@@ -59,6 +59,9 @@ camera_cfg = RepCameraCfg(
 )
 
 
+CHASSIS_HEIGHT = 0.25
+
+
 class CarterV1RobotCfg(RobotCfg):
     # meta info
     name: Optional[str] = 'carter_v1'
@@ -67,7 +70,7 @@ class CarterV1RobotCfg(RobotCfg):
     usd_path: Optional[str] = gm.ASSET_PATH + '/robots/carter/carter_v1.usd'
 
     # common config
-    position: Optional[Tuple[float, float, float]] = (0.0, 0.0, 0.25)
+    position: Optional[Tuple[float, float, float]] = (0.0, 0.0, CHASSIS_HEIGHT)
     
     # default controllers and sensors
     controllers: Optional[List[ControllerCfg]] = [

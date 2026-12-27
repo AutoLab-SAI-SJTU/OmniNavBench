@@ -13,10 +13,10 @@ import numpy as np
 
 from OmniNav.core.robot.articulation_action import ArticulationAction
 from OmniNav.core.robot.isaacsim.articulation import IsaacsimArticulation
-from OmniNav.core.robot.robot import BaseRobot
+from OmniNav.core.robot.robot import BaseRobot, StartupProfile
 from OmniNav.core.scene.scene import IScene
 from OmniNav.core.util import log
-from OmniNavExt.configs.robots.carter_v1 import CarterV1RobotCfg
+from OmniNavExt.configs.robots.carter_v1 import CHASSIS_HEIGHT, CarterV1RobotCfg
 from OmniNavExt.robots.jetbot import WheeledRobot
 from bench.configs.execution import RobotExecutionProfile
 
@@ -74,6 +74,25 @@ class CarterV1Robot(BaseRobot):
             scale=self._robot_scale,
         )
 
+    @staticmethod
+    def get_startup_profile() -> StartupProfile:
+        return StartupProfile(
+            scenes=("mp3d", "grscenes"), sync_before_reset=True, needs_floor=True,
+            controlled_warmup=True,
+        )
+
+    def reset_for_episode(self, position, orientation, *, floor_z: float | None) -> None:
+        """Place the chassis and clear wheel speeds without locking the wheel angles."""
+        x, y, z = position
+        if floor_z is not None:
+            z = floor_z + CHASSIS_HEIGHT * self.get_robot_scale()[2]
+        self._reset_base_motion((x, y, z), orientation)
+        # Replace the previous wheel velocity targets before the next physics step.
+        self.apply_warmup_action()
+
+    def apply_warmup_action(self) -> None:
+        self.apply_action({"move_by_speed": [0.0, 0.0, 0.0]})
+
     def get_robot_scale(self):
         return self._robot_scale
 
@@ -92,44 +111,8 @@ class CarterV1Robot(BaseRobot):
                     f'available={list(self.controllers.keys())}'
                 )
             controller = self.controllers[controller_name]
-            try:
-                control = controller.action_to_control(controller_action)
-            except Exception:
-                log.error(
-                    '[CarterV1Robot] controller.action_to_control failed: controller=%s type=%s action=%s',
-                    controller_name,
-                    controller.__class__.__name__,
-                    controller_action,
-                )
-                log.exception('[CarterV1Robot] action_to_control raised an exception')
-                raise
-            try:
-                self.articulation.apply_wheel_actions(control)
-            except Exception:
-                articulation = getattr(self, 'articulation', None)
-                try:
-                    log.error(
-                        '[CarterV1Robot] articulation.apply_action failed: controller=%s type=%s control=%s',
-                        controller_name,
-                        controller.__class__.__name__,
-                        getattr(control, 'get_dict', lambda: control)(),
-                    )
-                    if articulation is not None:
-                        log.error(
-                            '[CarterV1Robot] articulation state: num_dof=%s dof_names=%s wheel_dof_indices=%s',
-                            getattr(articulation, 'num_dof', None),
-                            getattr(articulation, 'dof_names', None),
-                            getattr(articulation, 'wheel_dof_indices', None),
-                        )
-                        log.error(
-                            '[CarterV1Robot] control shape: len=%s joint_indices=%s',
-                            getattr(control, 'get_length', lambda: None)(),
-                            getattr(control, 'joint_indices', None),
-                        )
-                except Exception:
-                    pass
-                log.exception('[CarterV1Robot] articulation.apply_action raised an exception')
-                raise
+            control = controller.action_to_control(controller_action)
+            self.articulation.apply_wheel_actions(control)
 
     def get_obs(self) -> OrderedDict:
         position, orientation = self.articulation.get_pose()

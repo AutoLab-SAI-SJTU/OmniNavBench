@@ -20,6 +20,7 @@ class SimConfig(BaseModel):
 
     physics_dt: Optional[float | str] = 1 / 60
     rendering_dt: Optional[float | str] = 1 / 60
+    # Number of physics updates per rendered frame. One renders every update.
     rendering_interval: Optional[int] = None
     use_fabric: Optional[bool] = False
     headless: Optional[bool] = True

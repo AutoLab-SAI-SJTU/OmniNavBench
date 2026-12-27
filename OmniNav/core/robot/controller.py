@@ -17,6 +17,8 @@ class BaseController(ABC):
     """Base class of controller."""
 
     controllers = {}
+    # Opt in only for locomotion policies that own one continuous history per robot.
+    share_per_robot = False
 
     def __init__(self, config: ControllerCfg, robot: BaseRobot, scene: IScene):
         """Initialize the controller.
@@ -79,6 +81,9 @@ class BaseController(ABC):
     def robot(self):
         return self.robot_ref()
 
+    def reset(self) -> None:
+        """Forget episode state. Stateless controllers need no reset."""
+
     def cleanup(self):
         """
         Operations that need to be cleaned up before switching scenes (or resetting)
@@ -119,51 +124,26 @@ def create_controllers(robot_cfg: RobotCfg, robot: BaseRobot, scene: IScene) -> 
         Dict[str, BaseController]: dict of controllers with controller name as key.
     """
     controller_map = {}
+    shared = {}
 
-    if robot_cfg.controllers is None:
-        return OrderedDict(controller_map)
-    for controller_cfg in robot_cfg.controllers:
+    def build(cfg):
+        cls = BaseController.controllers[cfg.type]
+        key = (cfg.type, cfg.name)
+        if cls.share_per_robot and key in shared:
+            existing = shared[key]
+            if existing.config != cfg:
+                raise ValueError(f"Conflicting shared controller settings: {key}")
+            return existing
+        controller = cls(config=cfg, robot=robot, scene=scene)
+        if cls.share_per_robot:
+            shared[key] = controller
+        if cfg.sub_controllers:
+            controller.sub_controllers = [build(child) for child in cfg.sub_controllers]
+        return controller
+
+    for controller_cfg in robot_cfg.controllers or ():
         controller_name = controller_cfg.name
-        controller_cls = BaseController.controllers[controller_cfg.type]
-        controller_ins: BaseController = controller_cls(config=controller_cfg, robot=robot, scene=scene)
-        if controller_cfg.sub_controllers is not None:
-            inject_sub_controllers(
-                parent=controller_ins,
-                configs=controller_cfg.sub_controllers,
-                robot=robot,
-                scene=scene,
-            )
-
-        controller_map[controller_name] = controller_ins
+        controller_map[controller_name] = build(controller_cfg)
         log.debug(f'[create_controllers] {controller_name} loaded')
 
-    return OrderedDict(
-        (controller_cfg.name, controller_map[controller_cfg.name]) for controller_cfg in robot_cfg.controllers
-    )
-
-
-def inject_sub_controllers(
-    parent: BaseController,
-    configs: List[ControllerCfg],
-    robot: BaseRobot,
-    scene: IScene,
-):
-    """Recursively create and inject sub-controllers into parent controller.
-
-    Args:
-        parent (BaseController): parent controller instance.
-        configs (List[ControllerParams]): user configs of sub-controllers.
-        robot (BaseRobot): robot instance.
-        scene (Scene): scene from isaac sim.
-    """
-    if len(configs) == 0:
-        return
-    sub_controllers: List[BaseController] = []
-    for config in configs:
-        controller_cls = BaseController.controllers[config.type]
-        controller_ins = controller_cls(config=config, robot=robot, scene=scene)
-        if config.sub_controllers is not None:
-            inject_sub_controllers(controller_ins, configs=config.sub_controllers, robot=robot, scene=scene)
-        sub_controllers.append(controller_ins)
-
-    parent.sub_controllers = sub_controllers
+    return OrderedDict(controller_map)

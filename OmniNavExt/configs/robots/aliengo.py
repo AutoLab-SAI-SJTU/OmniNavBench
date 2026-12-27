@@ -11,23 +11,17 @@ from OmniNavExt.configs.controllers import (
 )
 from OmniNavExt.configs.sensors import RepCameraCfg
 
+# Use simulator order for the policy and joint names for the native articulation.
+STANDING_ANGLES = {
+    f"{leg}_{joint}_joint": angle
+    for joint, angle in (("hip", 0.0), ("thigh", 0.8), ("calf", -1.5))
+    for leg in ("FL", "FR", "RL", "RR")
+}
+
 move_by_speed_cfg = AliengoMoveBySpeedControllerCfg(
     name='move_by_speed',
     policy_weights_path=gm.ASSET_PATH + '/robots/aliengo/policy/move_by_speed/aliengo_loco_model_4000.pt',
-    joint_names=[
-        'FL_hip_joint',
-        'FR_hip_joint',
-        'RL_hip_joint',
-        'RR_hip_joint',
-        'FL_thigh_joint',
-        'FR_thigh_joint',
-        'RL_thigh_joint',
-        'RR_thigh_joint',
-        'FL_calf_joint',
-        'FR_calf_joint',
-        'RL_calf_joint',
-        'RR_calf_joint',
-    ],
+    joint_names=list(STANDING_ANGLES),
 )
 
 move_to_point_cfg = MoveToPointBySpeedControllerCfg(

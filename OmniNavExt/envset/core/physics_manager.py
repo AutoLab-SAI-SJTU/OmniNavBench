@@ -4,34 +4,49 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from .scene_manager import scene_category
+
 if TYPE_CHECKING:
     from OmniNav.core.runner import SimulatorRunner
 
 
 def is_grscenes(scene_cfg: Dict[str, Any]) -> bool:
-    """Detect if scene is GRScenes type."""
-    # Check category field
-    category = scene_cfg.get("category")
-    if category:
-        category_str = str(category).strip().lower()
-        if "grscenes" in category_str:
-            return True
-
-    # Check usd_path
-    usd_path = scene_cfg.get("usd_path") or ""
-    if isinstance(usd_path, str) and "grscene" in usd_path.lower():
-        return True
-
-    # Check navmesh_root_prim_path
-    navmesh_root = scene_cfg.get("navmesh_root_prim_path")
-    if navmesh_root and str(navmesh_root).startswith("/Root"):
-        return True
-
-    return False
+    return scene_category(scene_cfg) == "grscenes"
 
 
 class PhysicsManager:
     """Manages physics properties and articulation initialization."""
+
+    @staticmethod
+    def query_ground_height(position, scene_cfg: Dict[str, Any], robot_prim: str) -> Optional[float]:
+        """Return the highest upward-facing support under the annotated spawn."""
+        try:
+            import omni.physx
+        except ImportError as exc:
+            print(f"[PhysicsManager] Ground query unavailable: {exc}")
+            return None
+
+        x, y, z = position
+        heights = []
+
+        def collect(hit):
+            path = str(hit.rigid_body)
+            if hit.normal[2] <= 0.5:
+                return True
+            # Keep the PR's filter for explicit Matterport terrain vs. category-only imports.
+            if scene_cfg.get("use_matterport"):
+                if not path.startswith("/World/terrain/"):
+                    return True
+            elif (robot_prim and path.startswith(robot_prim)) or any(
+                part in path for part in ("/Characters", "/virtual_humans", "/People", "Biped")
+            ):
+                return True
+            heights.append(float(hit.position[2]))
+            return True
+
+        query = omni.physx.get_physx_scene_query_interface()
+        query.raycast_all((x, y, z + 0.15), (0.0, 0.0, -1.0), 2.5, collect)
+        return max(heights, default=None)
 
     @staticmethod
     def fix_grscenes_physics(scene_cfg: Dict[str, Any], scene_root: Optional[str] = None):

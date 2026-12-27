@@ -4,6 +4,7 @@ import math
 from dataclasses import asdict
 from typing import Any, Dict, List
 
+from OmniNavExt.envset.core.scene_manager import is_matterport_scenario
 from OmniNavExt.envset.unit_utils import resolve_env_unit_scale, scale_env_position
 
 from .scenario_types import EnvsetScenarioData, RobotSpec
@@ -162,7 +163,7 @@ class EnvsetTaskAugmentor:
         envset_entry = task.setdefault("envset", {})
         envset_entry.update(payload)
         # Skip injecting scene_asset_path for Matterport/MP3D; scene will be handled by importer.
-        if not EnvsetTaskAugmentor._is_matterport_scene(scenario_data.scene.raw):
+        if not is_matterport_scenario(scenario_data.scene.raw):
             scene_usd = scenario_data.scene.usd_path
             if scene_usd:
                 task["scene_asset_path"] = scene_usd
@@ -173,20 +174,6 @@ class EnvsetTaskAugmentor:
         )
         task["scene_units_in_meters"] = env_unit_scale
         EnvsetTaskAugmentor._inject_robots(task, scenario_data.robots, robot_prefix, env_unit_scale)
-
-    @staticmethod
-    def _is_matterport_scene(scene_raw: Dict[str, Any]) -> bool:
-        """Return True if envset marks the scene as MP3D/Matterport."""
-        if not scene_raw:
-            return False
-        try:
-            category = str(scene_raw.get("category") or "").lower()
-            if "mp3d" in category or "matterport" in category:
-                return True
-        except Exception:
-            pass
-        use_mp = scene_raw.get("use_matterport")
-        return bool(use_mp)
 
     @staticmethod
     def _spawn_point_to_dict(spec) -> Dict[str, Any]:

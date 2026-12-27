@@ -145,6 +145,15 @@ class IsaacsimArticulation(IArticulation):
             kps=kps, kds=kds, save_to_usd=False, joint_indices=joint_indices
         )
 
+    def set_linear_velocity(self, velocity: np.ndarray) -> None:
+        self._articulation.set_linear_velocity(velocity)
+
+    def set_angular_velocity(self, velocity: np.ndarray) -> None:
+        self._articulation.set_angular_velocity(velocity)
+
+    def set_world_velocity(self, velocity: np.ndarray) -> None:
+        self._articulation.set_world_velocity(velocity)
+
     def get_angular_velocity(self) -> np.ndarray:
         """See `IArticulation.get_angular_velocity` for documentation."""
         return self._articulation.get_angular_velocity()

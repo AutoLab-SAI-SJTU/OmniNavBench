@@ -5,8 +5,8 @@ enable_eqa: false
 # Most configuration comes from envset.json, this provides base settings
 
 simulator:
-  physics_dt: 0.01  # 1/30
-  rendering_dt: 0.01  # 1/30
+  physics_dt: 0.008333333333333333  # 1/120 s
+  rendering_dt: 0.008333333333333333  # 1/120 s
   use_fabric: false
   headless: false  # Can be overridden by --headless flag
   rendering_interval: 1
