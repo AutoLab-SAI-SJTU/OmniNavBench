@@ -5,15 +5,23 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 
+def scene_category(scene_cfg: Dict[str, Any]) -> str:
+    """Normalize dataset names. Use path hints only for uncategorized legacy scenes."""
+    category = str(scene_cfg.get("category") or "").strip().lower()
+    if scene_cfg.get("use_matterport") or "mp3d" in category or "matterport" in category:
+        return "mp3d"
+    if category:
+        return "grscenes" if "grscenes" in category else category
+
+    usd_path = str(scene_cfg.get("usd_path") or "").lower()
+    root = str(scene_cfg.get("navmesh_root_prim_path") or "")
+    if "grscene" in usd_path or root == "/Root" or root.startswith("/Root/"):
+        return "grscenes"
+    return ""
+
+
 def is_matterport_scenario(scene_cfg: Dict[str, Any]) -> bool:
-    """Detect if scene is Matterport/MP3D type."""
-    try:
-        category = str(scene_cfg.get("category") or "").lower()
-        if "mp3d" in category or "matterport" in category:
-            return True
-    except Exception:
-        pass
-    return bool(scene_cfg.get("use_matterport"))
+    return scene_category(scene_cfg) == "mp3d"
 
 
 def should_use_camera_light(scene_cfg: Dict[str, Any]) -> bool:

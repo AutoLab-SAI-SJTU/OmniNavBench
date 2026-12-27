@@ -18,15 +18,18 @@ class MoveAlongPathPointsController(BaseController):
 
     def __init__(self, config: MoveAlongPathPointsControllerCfg, robot: BaseRobot, scene: IScene) -> None:
         self._user_config = None
-        self.path_points: List[np.ndarray | List] = []
-        self.path_point_idx = 0
-        self.current_path_point: np.ndarray | None = None
 
         self.forward_speed = config.forward_speed if config.forward_speed is not None else 1.0
         self.rotation_speed = config.rotation_speed if config.rotation_speed is not None else 8.0
         self.threshold = config.threshold if config.threshold is not None else 0.02
 
         super().__init__(config=config, robot=robot, scene=scene)
+        self.reset()
+
+    def reset(self) -> None:
+        self.path_points = []
+        self.path_point_idx = 0
+        self.current_path_point = None
 
     @staticmethod
     def _path_points_equal(left: List | np.ndarray, right: List | np.ndarray) -> bool:

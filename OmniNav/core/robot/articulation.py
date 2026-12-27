@@ -190,6 +190,21 @@ class IArticulation(PoseMixin):
         raise NotImplementedError()
 
     @abstractmethod
+    def set_linear_velocity(self, velocity: np.ndarray) -> None:
+        """Set the root linear velocity in world coordinates."""
+        raise NotImplementedError()
+
+    @abstractmethod
+    def set_angular_velocity(self, velocity: np.ndarray) -> None:
+        """Set the root angular velocity in world coordinates."""
+        raise NotImplementedError()
+
+    @abstractmethod
+    def set_world_velocity(self, velocity: np.ndarray) -> None:
+        """Set the root linear and angular velocity in world coordinates."""
+        raise NotImplementedError()
+
+    @abstractmethod
     def get_angular_velocity(self) -> np.ndarray:
         """Get the articulation's root angular velocity.
 

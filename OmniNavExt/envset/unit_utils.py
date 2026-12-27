@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import math
 import re
 from typing import Final, Sequence, Tuple
 
 
 class GoToCommandError(ValueError):
     """Raised when GoTo commands contain invalid coordinates."""
-
 
 
 def resolve_env_unit_scale(units_value, *, context: str = "scene.units_in_meters") -> float:
@@ -26,8 +26,8 @@ def resolve_env_unit_scale(units_value, *, context: str = "scene.units_in_meters
         units = float(units_value)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"[Envset] Invalid {context}={units_value}: {exc}") from exc
-    if units <= 0.0:
-        raise ValueError(f"[Envset] {context} must be > 0, got {units}")
+    if not math.isfinite(units) or units <= 0.0:
+        raise ValueError(f"[Envset] {context} must be finite and > 0, got {units}")
     return units
 
 

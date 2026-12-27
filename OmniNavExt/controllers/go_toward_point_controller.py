@@ -32,11 +32,6 @@ class GoTowardPointController(BaseController):
     """
 
     def __init__(self, config: GoTowardPointControllerCfg, robot: BaseRobot, scene: IScene) -> None:
-        self._last_command_id: int | None = None
-        self._last_command: tuple[float, float] | None = None
-        self._goal_yaw: float | None = None
-        self._goal_position: np.ndarray | None = None
-        self._phase: str = "move"  # "move" -> "rotate" -> "done"
 
         self.forward_speed = config.forward_speed if config.forward_speed is not None else 1.0
         self.rotation_speed = config.rotation_speed if config.rotation_speed is not None else 1.0
@@ -44,6 +39,14 @@ class GoTowardPointController(BaseController):
         self.dist_threshold = config.dist_threshold if config.dist_threshold is not None else 0.02
 
         super().__init__(config=config, robot=robot, scene=scene)
+        self.reset()
+
+    def reset(self) -> None:
+        self._last_command_id: int | None = None
+        self._last_command: tuple[float, float] | None = None
+        self._goal_yaw: float | None = None
+        self._goal_position: np.ndarray | None = None
+        self._phase: str = "move"  # "move" -> "rotate" -> "done"
 
     def _reset_goal(self, start_position: np.ndarray, start_yaw: float, theta: float, r: float) -> None:
         """Set goal position and orientation.

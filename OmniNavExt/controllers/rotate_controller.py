@@ -24,13 +24,15 @@ class RotateController(BaseController):
 
     def __init__(self, config: RotateControllerCfg, robot: BaseRobot, scene: IScene) -> None:
         self._user_config = None
-        self.goal_orientation: np.ndarray = None
-        self.threshold: float = None
 
         self.rotation_speed = config.rotation_speed if config.rotation_speed is not None else 3.0
-        self.threshold = config.threshold if config.threshold is not None else 0.02
 
         super().__init__(config=config, robot=robot, scene=scene)
+        self.reset()
+
+    def reset(self) -> None:
+        self.goal_orientation = None
+        self.threshold = self.config.threshold if self.config.threshold is not None else 0.02
 
     @staticmethod
     def get_delta_z_rot(

@@ -13,55 +13,41 @@ from OmniNavExt.configs.controllers import (
 )
 from OmniNavExt.configs.sensors import RepCameraCfg
 
+# Leave about 2 cm above the ground for the bent-knee stance.
+PELVIS_SPAWN_HEIGHT = 1.00
+
+# Preserve the simulator order expected by the locomotion policy.
+STANDING_ANGLES = {
+    'left_hip_yaw_joint': 0.0,
+    'right_hip_yaw_joint': 0.0,
+    'torso_joint': 0.0,
+    'left_hip_roll_joint': 0.0,
+    'right_hip_roll_joint': 0.0,
+    'left_shoulder_pitch_joint': 0.0,
+    'right_shoulder_pitch_joint': 0.0,
+    'left_hip_pitch_joint': -0.4,
+    'right_hip_pitch_joint': -0.4,
+    'left_shoulder_roll_joint': 0.0,
+    'right_shoulder_roll_joint': 0.0,
+    'left_knee_joint': 0.8,
+    'right_knee_joint': 0.8,
+    'left_shoulder_yaw_joint': 0.0,
+    'right_shoulder_yaw_joint': 0.0,
+    'left_ankle_joint': -0.4,
+    'right_ankle_joint': -0.4,
+    'left_elbow_joint': 0.0,
+    'right_elbow_joint': 0.0,
+}
+
 joint_controller = JointControllerCfg(
     name='joint_controller',
-    joint_names=[
-        'left_hip_yaw_joint',
-        'right_hip_yaw_joint',
-        'torso_joint',
-        'left_hip_roll_joint',
-        'right_hip_roll_joint',
-        'left_shoulder_pitch_joint',
-        'right_shoulder_pitch_joint',
-        'left_hip_pitch_joint',
-        'right_hip_pitch_joint',
-        'left_shoulder_roll_joint',
-        'right_shoulder_roll_joint',
-        'left_knee_joint',
-        'right_knee_joint',
-        'left_shoulder_yaw_joint',
-        'right_shoulder_yaw_joint',
-        'left_ankle_joint',
-        'right_ankle_joint',
-        'left_elbow_joint',
-        'right_elbow_joint',
-    ],
+    joint_names=list(STANDING_ANGLES),
 )
 
 move_by_speed_cfg = H1MoveBySpeedControllerCfg(
     name='move_by_speed',
     policy_weights_path=gm.ASSET_PATH + '/robots/h1/policy/move_by_speed/h1_loco_model_20000.pt',
-    joint_names=[
-        'left_hip_yaw_joint',
-        'right_hip_yaw_joint',
-        'torso_joint',
-        'left_hip_roll_joint',
-        'right_hip_roll_joint',
-        'left_shoulder_pitch_joint',
-        'right_shoulder_pitch_joint',
-        'left_hip_pitch_joint',
-        'right_hip_pitch_joint',
-        'left_shoulder_roll_joint',
-        'right_shoulder_roll_joint',
-        'left_knee_joint',
-        'right_knee_joint',
-        'left_shoulder_yaw_joint',
-        'right_shoulder_yaw_joint',
-        'left_ankle_joint',
-        'right_ankle_joint',
-        'left_elbow_joint',
-        'right_elbow_joint',
-    ],
+    joint_names=list(STANDING_ANGLES),
 )
 
 move_to_point_cfg = MoveToPointBySpeedControllerCfg(

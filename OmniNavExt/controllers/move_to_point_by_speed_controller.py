@@ -23,16 +23,18 @@ class MoveToPointBySpeedController(BaseController):
     """Controller for moving to a target point by utilizing a move-by-speed controller as sub-controller."""
 
     def __init__(self, config: MoveToPointBySpeedControllerCfg, robot: BaseRobot, scene: IScene) -> None:
-        self.last_threshold = None
         self._user_config = None
-        self.goal_position: np.ndarray | None = None
-        self.threshold: float | None = None
 
         self.forward_speed = config.forward_speed if config.forward_speed is not None else 1.0
         self.rotation_speed = config.rotation_speed if config.rotation_speed is not None else 8.0
         self.threshold = config.threshold if config.threshold is not None else 0.02
 
         super().__init__(config=config, robot=robot, scene=scene)
+        self.reset()
+
+    def reset(self) -> None:
+        self.last_threshold = None
+        self.goal_position = None
 
     @staticmethod
     def get_angle(

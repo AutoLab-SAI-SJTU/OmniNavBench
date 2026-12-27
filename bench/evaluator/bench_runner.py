@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
 
+from OmniNavExt.envset.unit_utils import resolve_env_unit_scale, scale_env_position
 from OmniNavExt.envset.recording import (
     resolve_recording_dirs,
     resolve_recording_waypoints,
@@ -26,6 +27,7 @@ from ..policy.base import BasePolicy
 from .episode_runner import EpisodeRunner, EpisodeConfig, EpisodeResult
 from .eqa_runtime import reusable_eqa_result, validate_eqa_interface
 from .runtime_limits import find_test_runtime_limits, test_runtime_limit_key
+from .startup import EpisodeStartup
 from .termination import StuckCondition, TimeoutCondition, TerminationCondition
 from bench.configs.execution import ExecutionConfig
 from bench.execution.policy_modes import default_policy_mode_map
@@ -344,7 +346,6 @@ class BenchRunner:
             SceneManager,
             find_scene_root,
             is_matterport_scenario,
-            should_use_camera_light,
         )
         from OmniNav.core.config import Config
         from OmniNav.core.runner import SimulatorRunner
@@ -427,7 +428,6 @@ class BenchRunner:
 
             # Matterport/MP3D: explicit import + navmesh preparation
             is_matterport = is_matterport_scenario(scene_cfg)
-            use_camera_light = should_use_camera_light(scene_cfg)
             if is_matterport:
                 print(f"[BenchRunner] Importing Matterport scene for {scenario_id}...")
                 matterport_prim = SceneManager.import_matterport_scene(
@@ -446,21 +446,20 @@ class BenchRunner:
             print(f"[BenchRunner] Resetting runner for {scenario_id}")
             runner.reset(start_timeline=False)
 
-            # Policy-specific post-reset hook (e.g. align multi-camera poses).
-            self._run_policy_post_reset_hook(runner, robot_name)
+            startup = self._prepare_startup(runner, robot_name, scene_cfg)
 
             # Fix physics for GRScenes
             scene_root = find_scene_root(runner._stage, scenario)
             PhysicsManager.fix_grscenes_physics(scene_cfg, scene_root)
 
             # Exclude robots from NavMesh baking
-            for task_name, task in runner.current_tasks.items():
+            for task in runner.current_tasks.values():
                 if hasattr(task, 'robots') and task.robots:
-                    for robot_name, robot in task.robots.items():
+                    for excluded_name, robot in task.robots.items():
                         if hasattr(robot, 'config') and hasattr(robot.config, 'prim_path'):
                             robot_prim_path = robot.config.prim_path
                             EnvsetTaskRuntime._exclude_from_navmesh(robot_prim_path)
-                            print(f"[BenchRunner] Excluded robot '{robot_name}' from NavMesh: {robot_prim_path}")
+                            print(f"[BenchRunner] Excluded robot '{excluded_name}' from NavMesh: {robot_prim_path}")
 
             print(f"[BenchRunner] Baking NavMesh for {scenario_id}")
             navmesh_manager = NavMeshManager.from_scenario(navmesh_cfg, scene_cfg, scene_root)
@@ -479,39 +478,12 @@ class BenchRunner:
             timeline = omni.timeline.get_timeline_interface()
             timeline.play()
 
-            # Initialize virtual humans (after NavMesh is ready)
-            from OmniNavExt.envset.runtime_hooks import EnvsetTaskRuntime
-            EnvsetTaskRuntime.initialize_virtual_humans(scenario)
-            # Register robots as dynamic obstacles so virtual humans can avoid them.
-            EnvsetTaskRuntime.register_robots_as_dynamic_obstacles(runner)
-
-            # Wait for initialization
-            PhysicsManager.wait_for_articulations(runner, max_frames=50)
-
-            # Reset robot pose using the same method as runReplay for consistency.
-            try:
-                task = list(runner.current_tasks.values())[0]
-                target_robot = task.robots.get(robot_name)
-                if target_robot is not None:
-                    self._snap_robot_to_initial_pose(scenario, target_robot)
-            except Exception as exc:
-                print(f"[BenchRunner] Set initial pose failed: {exc}")
-
-            # Robot needs a few physics steps after timeline start to settle into the initial pose.
-            print(f"[BenchRunner] Stabilizing robot pose with physics warmup")
-            runner.warm_up(steps=20, render=True, physics=True)
-
-            # For Matterport scenes, switch viewport lighting to camera light so that
-            # the main camera drives the lighting (better for navigation tasks).
-            if use_camera_light:
-                self._set_camera_light()
-                if self._CAMERA_LIGHT_WARMUP_STEPS > 0:
-                    runner.warm_up(steps=self._CAMERA_LIGHT_WARMUP_STEPS, render=True, physics=True)
+            self._start_episode(runner, scenario, startup)
 
             # Create episode runner and execute
             print(f"[BenchRunner] Starting EpisodeRunner for {scenario_id}")
             execution_config = ExecutionConfig(policy_mode_map=default_policy_mode_map())
-            robot_profile = self._get_robot_execution_profile(runner, scenario)
+            robot_profile = self._get_robot_execution_profile(startup)
             episode_runner = EpisodeRunner(
                 enable_eqa=self.config.enable_eqa,
                 policy=self.policy,
@@ -691,22 +663,15 @@ class BenchRunner:
         scenario_id = scenario.get("id", "unknown")
 
         scene_cfg = scenario.get("scene", {}) if isinstance(scenario.get("scene"), dict) else {}
-        units_in_meters = scene_cfg.get("units_in_meters")
-        try:
-            env_unit_scale = float(units_in_meters) if units_in_meters is not None else 1.0
-        except (TypeError, ValueError):
-            env_unit_scale = 1.0
+        env_unit_scale = resolve_env_unit_scale(scene_cfg.get("units_in_meters", 1.0))
 
         def _scale_xyz(value):
             if not (isinstance(value, (list, tuple)) and len(value) >= 3):
                 return value
             try:
-                return [
-                    float(value[0]) * env_unit_scale,
-                    float(value[1]) * env_unit_scale,
-                    float(value[2]) * env_unit_scale,
-                ]
-            except (TypeError, ValueError):
+                return list(scale_env_position(value[:3], env_unit_scale))
+            except TypeError:
+                # Object metadata may include lists that are not coordinates.
                 return value
 
         task_cfg = scenario.get("task", {}) if isinstance(scenario.get("task"), dict) else {}
@@ -925,86 +890,50 @@ class BenchRunner:
             )
         action.execute()
 
-    def _get_robot_execution_profile(self, runner: "SimulatorRunner", scenario: Dict[str, Any]):
-        """Fetch execution profile from robot if provided."""
-        robot_name = self._get_robot_name(scenario)
-        for task in runner.current_tasks.values():
-            robots = getattr(task, "robots", {}) or {}
-            if robot_name in robots:
-                robot = robots[robot_name]
-                if hasattr(robot, "get_execution_profile"):
-                    profile = robot.get_execution_profile()
-                    module = self._import_policy_robot_config()
-                    override = getattr(module, "get_execution_profile_override", None) if module else None
-                    if callable(override):
-                        try:
-                            profile = override(profile)
-                            print(f"[BenchRunner] Applied policy execution profile override for '{robot_name}'")
-                            print(f"[BenchRunner] Final execution profile finish_rot_eps_deg: {profile.finish_rot_eps_deg}")
-                        except Exception as exc:
-                            print(f"[BenchRunner] Failed to apply execution profile override: {exc}")
-                    return profile
-        raise ValueError(f"Robot execution profile not found for {robot_name}")
+    def _get_robot_execution_profile(self, startup: EpisodeStartup):
+        """Apply the policy override to the same robot that completed warmup."""
+        robot = startup.robot
+        if not hasattr(robot, "get_execution_profile"):
+            raise ValueError(f"Robot execution profile not found for {startup.robot_name}")
+        profile = robot.get_execution_profile()
+        module = self._import_policy_robot_config()
+        override = getattr(module, "get_execution_profile_override", None)
+        if callable(override):
+            profile = override(profile)
+            self._log(f"[BenchRunner] Applied policy execution profile override for '{startup.robot_name}'")
+        return profile
 
-    def _get_articulation_z(self, articulation) -> Optional[float]:
-        """Return the robot's world-frame Z height (handles API variants)."""
-        try:
-            pos, _ = articulation.get_world_pose()
-            return float(pos[2])
-        except Exception:
-            try:
-                pos_arr, _ = articulation.get_world_poses()
-                return float(pos_arr[0][2])
-            except Exception:
-                return None
+    def _prepare_startup(self, runner, robot_name: str, scene_cfg: Dict[str, Any]) -> EpisodeStartup:
+        """Configure policy cameras and lighting while the timeline is paused."""
+        self._run_policy_post_reset_hook(runner, robot_name)
+        startup = EpisodeStartup(robot_name, scene_cfg, self._set_camera_light)
+        startup.prepare_light(runner)
+        return startup
 
-    def _snap_robot_to_initial_pose(self, scenario: Dict[str, Any], robot) -> None:
-        """Reset using initial_pose only; intentionally ignores waypoints fallback."""
-        robots_cfg = scenario.get("robots", {})
-        entries = robots_cfg.get("entries", [])
-        if not entries:
-            return
+    def _start_episode(self, runner, scenario, startup: EpisodeStartup) -> None:
+        """Start both execution modes with one route schedule after timeline.play()."""
+        from OmniNavExt.envset.core import PhysicsManager
+        from OmniNavExt.envset.runtime_hooks import EnvsetTaskRuntime
 
-        first_robot = entries[0]
-        initial_pose = first_robot.get("initial_pose", {})
-        pos = initial_pose.get("position") or initial_pose.get("xyz")
-        yaw_deg = initial_pose.get("orientation_deg")
-
-        if pos is None or yaw_deg is None:
-            return
-
-        scene_cfg = scenario.get("scene", {}) if isinstance(scenario.get("scene"), dict) else {}
-        units_in_meters = scene_cfg.get("units_in_meters")
-        try:
-            env_unit_scale = float(units_in_meters) if units_in_meters is not None else 1.0
-        except (TypeError, ValueError):
-            env_unit_scale = 1.0
-
-        x0 = float(pos[0]) * env_unit_scale
-        y0 = float(pos[1]) * env_unit_scale
-        z0 = float(pos[2]) * env_unit_scale if len(pos) >= 3 else None
-
-        yaw_rad = math.radians(float(yaw_deg))
-        quat0 = (math.cos(yaw_rad / 2.0), 0.0, 0.0, math.sin(yaw_rad / 2.0))
-
-        articulation = getattr(robot, "articulation", None)
-        if articulation is None:
-            return
-
-        # Prefer the current physics-engine Z to avoid falling through or sinking into the floor.
-        z_target = self._get_articulation_z(articulation)
-        if z_target is None:
-            z_target = z0 if z0 is not None else 0.0
-
-        articulation.set_world_pose((x0, y0, z_target), quat0)
-
-        # Zero velocities explicitly so a previous step's motion does not leak in.
-        try:
-            articulation.set_linear_velocity(np.zeros(3))
-            articulation.set_angular_velocity(np.zeros(3))
-            articulation.set_joint_velocities(np.zeros(articulation.num_dof))
-        except Exception as e:
-            print(f"[BenchRunner] Warning: failed to reset velocities: {e}")
+        vh_cfg = scenario.get("virtual_humans")
+        defer_routes = not isinstance(vh_cfg, dict) or bool(vh_cfg.get("defer_routes", True))
+        # Discard routes queued during task loading before registering the new agents.
+        EnvsetTaskRuntime.reconcile_virtual_humans(
+            scenario, stage=runner._stage, defer_routes=defer_routes
+        )
+        EnvsetTaskRuntime.register_robots_as_dynamic_obstacles(runner)
+        ready = PhysicsManager.wait_for_articulations(
+            runner, max_frames=self._ARTICULATION_WAIT_MAX_FRAMES
+        )
+        if not ready:
+            raise TimeoutError(
+                f"Scenario '{scenario.get('id', 'unknown')}': robot articulations not ready "
+                f"after {self._ARTICULATION_WAIT_MAX_FRAMES} frames"
+            )
+        startup.stabilize(
+            runner, scenario, self._WARMUP_STEPS, self._CAMERA_LIGHT_WARMUP_STEPS,
+            after_warmup=(lambda: EnvsetTaskRuntime._setup_virtual_routes(scenario)) if defer_routes else None,
+        )
 
     # =========================================================================
     # Scenario Grouping Methods (for scene reuse)
@@ -1359,7 +1288,6 @@ class BenchRunner:
             EpisodeResult for this scenario.
         """
         from OmniNavExt.envset.runtime_hooks import EnvsetTaskRuntime
-        from OmniNavExt.envset.core import PhysicsManager
         from bench.configs.execution import ExecutionConfig
         import omni.timeline
 
@@ -1388,8 +1316,7 @@ class BenchRunner:
         self._log(f"[BenchRunner][{scenario_id}] Step: runner.reset(start_timeline=False)")
         runner.reset(start_timeline=False)
 
-        # Policy-specific post-reset hook
-        self._run_policy_post_reset_hook(runner, robot_name)
+        startup = self._prepare_startup(runner, robot_name, scene_cfg)
 
         # 4. First scenario: NavMesh setup
         if is_first_scenario:
@@ -1401,48 +1328,7 @@ class BenchRunner:
         self._log(f"[BenchRunner][{scenario_id}] Step: timeline.play")
         timeline.play()
 
-        vh_cfg = scenario.get("virtual_humans", {}) if isinstance(scenario.get("virtual_humans"), dict) else {}
-        defer_vh_routes = bool(vh_cfg.get("defer_routes", True))
-
-        # 6. Virtual humans initialization
-        EnvsetTaskRuntime.reconcile_virtual_humans(
-            scenario,
-            stage=runner._stage,
-            defer_routes=defer_vh_routes,
-        )
-
-        # 7. Register robots as dynamic obstacles
-        EnvsetTaskRuntime.register_robots_as_dynamic_obstacles(runner)
-
-        # 8. Wait for articulations
-        articulations_ready = PhysicsManager.wait_for_articulations(
-            runner, max_frames=self._ARTICULATION_WAIT_MAX_FRAMES
-        )
-        self._log(f"[BenchRunner][{scenario_id}] articulations_ready={articulations_ready}")
-
-        # Reset robot pose using the same method as runReplay for consistency.
-        try:
-            task = list(runner.current_tasks.values())[0]
-            target_robot = task.robots.get(robot_name)
-            if target_robot is not None:
-                self._snap_robot_to_initial_pose(scenario, target_robot)
-        except Exception as exc:
-            self._log(f"[BenchRunner][{scenario_id}] Set initial pose failed: {exc}")
-
-        # 9. Warmup
-        self._log(f"[BenchRunner][{scenario_id}] Step: warmup ({self._WARMUP_STEPS} steps)")
-        runner.warm_up(steps=self._WARMUP_STEPS, render=True, physics=True)
-
-        # 10. Inject virtual human routes after warmup only when deferred
-        if defer_vh_routes:
-            EnvsetTaskRuntime._setup_virtual_routes(scenario)
-
-        # 11. Set camera light when scene requests viewport camera lighting
-        from OmniNavExt.envset.core.scene_manager import should_use_camera_light
-        if should_use_camera_light(scene_cfg):
-            self._set_camera_light()
-            if self._CAMERA_LIGHT_WARMUP_STEPS > 0:
-                runner.warm_up(steps=self._CAMERA_LIGHT_WARMUP_STEPS, render=True, physics=True)
+        self._start_episode(runner, scenario, startup)
 
         # Build episode config
         episode_config = self._build_episode_config(scenario, source_envset_path=ref.source_envset_path)
@@ -1455,13 +1341,7 @@ class BenchRunner:
         self._log(f"  Success threshold: {episode_config.success_threshold}m")
 
         # Apply policy-required camera names for group runs (EpisodeRunner uses these).
-        try:
-            task = list(runner.current_tasks.values())[0]
-            target_robot = task.robots.get(robot_name) if hasattr(task, "robots") else None
-            if target_robot is not None and hasattr(target_robot, "config"):
-                self._apply_policy_required_cameras(episode_config, target_robot.config)
-        except Exception as exc:
-            self._log(f"[BenchRunner][{scenario_id}] Apply required cameras failed: {exc}")
+        self._apply_policy_required_cameras(episode_config, startup.robot.config)
 
         # Build termination conditions
         termination_conditions = self._build_termination_conditions(episode_config)
@@ -1511,7 +1391,7 @@ class BenchRunner:
             # 13. Run EpisodeRunner
             self._log(f"[BenchRunner][{scenario_id}] Starting EpisodeRunner")
             execution_config = ExecutionConfig(policy_mode_map=default_policy_mode_map())
-            robot_profile = self._get_robot_execution_profile(runner, scenario)
+            robot_profile = self._get_robot_execution_profile(startup)
             episode_runner = EpisodeRunner(
                 enable_eqa=self.config.enable_eqa,
                 policy=self.policy,
